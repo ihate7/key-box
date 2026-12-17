@@ -93,7 +93,8 @@ namespace KeyBox.UI
             passwordRow.Anchor = AnchorStyles.Left | AnchorStyles.Right;
             passwordRow.Margin = new Padding(0, 0, 0, gap);
 
-            txtPassword = new TextBox();
+            // Пароль может быть и ключом на несколько строк: такое поле вставляет его целиком.
+            txtPassword = new SecretBox();
             txtPassword.Name = "txtPassword";
             txtPassword.Font = Ui.Font;   // шрифт задаётся сразу: по нему считается высота кнопок рядом
             txtPassword.UseSystemPasswordChar = true;

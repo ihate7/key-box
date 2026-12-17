@@ -209,6 +209,15 @@ namespace KeyBox.UI
         internal static AutoTypeSystem Driver = new AutoTypeSystem();
 
         /// <summary>
+        /// true, если в тексте есть перевод строки. Такой пароль (например, ключ SSH) автоввод не набирает:
+        /// каждый перевод строки стал бы нажатием Enter и мог бы отправить форму на середине.
+        /// </summary>
+        public static bool IsMultiline(string text)
+        {
+            return text != null && text.IndexOfAny(new[] { '\r', '\n' }) >= 0;
+        }
+
+        /// <summary>
         /// Составляет последовательность ввода: логин, Tab, пароль и, если нужно, Enter.
         /// Пустые части пропускаются; если вводить нечего, список пуст.
         /// </summary>

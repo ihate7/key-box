@@ -387,7 +387,12 @@ namespace KeyBox.Vault
         public const string PathSeparator = " / ";
 
         public const int MaxLoginLength = 1000;
-        public const int MaxPasswordLength = 1000;
+        /// <summary>
+        /// Пароль может быть и ключом на несколько строк (SSH, сертификат), поэтому предел велик.
+        /// KeyBox 2.0 (предел 1000) такое хранилище открывает и не портит, но изменить запись с длинным
+        /// паролем не даст.
+        /// </summary>
+        public const int MaxPasswordLength = 10000;
         public const int MaxDescriptionLength = 10000;
         public const int MaxUrlLength = 2000;
         public const int MaxTotpLength = 1000;
@@ -637,6 +642,143 @@ namespace KeyBox.Vault
             group.ParentId = parent;
             if (changed) group.Changed = Timestamp();
             return changed;
+        }
+
+        /// <summary>
+        /// Соседняя группа с таким же названием (регистр не важен) в указанной родительской —
+        /// та, с которой группу можно объединить вместо переименования или переноса; иначе null.
+        /// </summary>
+        public Group FindSiblingByName(string name, string parentId, string exceptGroupId)
+        {
+            string trimmed = (name ?? "").Trim();
+            string parent = NormalizeId(parentId);
+            foreach (Group candidate in Groups)
+            {
+                if (candidate.Id != exceptGroupId && candidate.ParentId == parent &&
+                    string.Equals(candidate.Name, trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    return candidate;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Объединяет группу с другой: её записи и подгруппы переходят в целевую (подгруппы с одинаковыми
+        /// названиями тоже объединяются), а сама группа исчезает. Возвращает число перенесённых записей.
+        /// След удаления запоминает, куда ушло содержимое: запись, добавленная в эту группу в другой
+        /// копии хранилища, при объединении копий попадёт туда же.
+        /// </summary>
+        public int MergeGroup(string sourceId, string targetId)
+        {
+            Group source = RequireGroup(sourceId);
+            Group target = RequireGroup(targetId);
+            if (source.Id == target.Id) throw new ValidationException(L.T("Группу нельзя объединить с самой собой.", "A group cannot be merged with itself."));
+            foreach (Group descendant in DescendantsOf(source.Id))
+            {
+                if (descendant.Id == target.Id)
+                {
+                    throw new ValidationException(L.T("Группу нельзя объединить с её собственной подгруппой.", "A group cannot be merged with its own subgroup."));
+                }
+            }
+            if (DepthOf(target.Id) + HeightOf(source.Id, 0) - 1 > MaxGroupDepth)
+            {
+                throw new ValidationException(L.F("Слишком глубокая вложенность: допускается не больше {0} уровней.",
+                    "Nesting is too deep: no more than {0} levels are allowed.", MaxGroupDepth));
+            }
+            int moved = CountInBranch(source.Id);
+            MergeInto(source, target, Timestamp());
+            return moved;
+        }
+
+        private void MergeInto(Group source, Group target, string now)
+        {
+            foreach (Entry entry in Entries)
+            {
+                if (entry.GroupId == source.Id)
+                {
+                    entry.GroupId = target.Id;
+                    entry.Changed = now;
+                }
+            }
+            foreach (Group child in ChildrenOf(source.Id))
+            {
+                Group twin = FindSiblingByName(child.Name, target.Id, child.Id);
+                if (twin != null)
+                {
+                    MergeInto(child, twin, now);
+                }
+                else
+                {
+                    child.ParentId = target.Id;
+                    child.Changed = now;
+                }
+            }
+            AddTombstone(source.Id, now, target.Id);
+            Groups.Remove(source);
+        }
+
+        /// <summary>
+        /// Данные отдельного хранилища с копиями этих записей (кроме лежащих в корзине) и групп,
+        /// в которых они лежат, — для передачи на другой компьютер. Идентификаторы и отметки времени
+        /// те же: если такой файл влить в другое хранилище, а потом передать записи ещё раз, они
+        /// обновятся, а не задвоятся. Настроек, корзины и следов удаления здесь нет, поэтому
+        /// влитый в чужое хранилище файл не тронет там ничего, кроме этих записей и их групп.
+        /// </summary>
+        /// <param name="withHistory">Передать и прежние пароли записей.</param>
+        public VaultData ExtractEntries(IEnumerable<string> ids, bool withHistory)
+        {
+            if (ids == null) throw new ArgumentNullException("ids");
+            VaultData result = CreateEmpty();
+            var taken = new HashSet<string>();
+            var groups = new HashSet<string>();
+            foreach (string id in ids)
+            {
+                Entry entry = FindEntry(id);
+                if (entry == null || entry.IsDeleted || !taken.Add(entry.Id)) continue;
+                var copy = new Entry();
+                copy.Id = entry.Id;
+                CopyEntry(entry, copy);
+                if (!withHistory) copy.History = null;
+                result.Entries.Add(copy);
+
+                // Группа записи и все группы над ней — чтобы на том конце сохранилось то же дерево.
+                for (Group group = FindGroup(entry.GroupId); group != null && groups.Add(group.Id); group = FindGroup(group.ParentId))
+                {
+                    var groupCopy = new Group();
+                    groupCopy.Id = group.Id;
+                    groupCopy.Name = group.Name;
+                    groupCopy.ParentId = group.ParentId;
+                    groupCopy.Changed = group.Changed;
+                    result.Groups.Add(groupCopy);
+                }
+            }
+            return result;
+        }
+
+        /// <summary>Живые записи (не из корзины) группы и всех её подгрупп.</summary>
+        public List<string> EntriesInBranch(string groupId)
+        {
+            var branch = new HashSet<string>();
+            branch.Add(groupId);
+            foreach (Group descendant in DescendantsOf(groupId)) branch.Add(descendant.Id);
+            var ids = new List<string>();
+            foreach (Entry entry in Entries)
+            {
+                if (!entry.IsDeleted && entry.GroupId != null && branch.Contains(entry.GroupId)) ids.Add(entry.Id);
+            }
+            return ids;
+        }
+
+        /// <summary>true, если запись или группа с таким идентификатором удалена окончательно.</summary>
+        public bool IsRemoved(string id)
+        {
+            if (Removed == null || string.IsNullOrEmpty(id)) return false;
+            foreach (Tombstone tombstone in Removed)
+            {
+                if (tombstone.Id == id) return true;
+            }
+            return false;
         }
 
         public void RenameGroup(string id, string name)

@@ -2,7 +2,7 @@
 
 A portable encrypted password vault for Windows. · [Русский](README.md)
 
-One program file (`KeyBox.exe`, about 340 KB) and one data file next to it
+One program file (`KeyBox.exe`, about 350 KB) and one data file next to it
 (`keybox.vault`). Nothing is installed and nothing is written to the registry or to the
 user profile — carry the folder on a USB stick and run it on any computer with Windows 10,
 Windows 11 or Windows Server.
@@ -18,13 +18,17 @@ be changed in the settings.
   asks for the master password every time. A key file can serve as a second key.
 - **Entries:** description, username, password, website address and a one-time code key
   (2FA). The description may have several lines. The website opens in the browser, and
-  the code is shown and copied right in the program.
+  the code is shown and copied right in the program. A password may also be a key of
+  several lines (SSH, a certificate) — up to 10,000 characters: when pasted, it is kept whole.
 - **Groups:** create, rename, delete. Groups can be nested (up to 8 levels). Every entry
   can be given a group; entries without one are collected under “No group”.
 - **Moving between groups** in three ways: drag entries onto a group, use the “Move to”
   button (or the same item of the context menu), or pick a group in the entry window.
   Several selected entries can be moved at once. Groups themselves can be moved too —
   by dragging or in the group window.
+- **Merging groups.** If you rename a group to the name of a neighbour, or move it where a
+  group with that name already is, KeyBox offers to merge them: the entries and subgroups go
+  to the group that stays, and subgroups with the same name are merged too.
 - Search by description, username, website address and group name.
 - **Auto-type:** the program types the username and password into the window that was
   active before it — a browser or any other program.
@@ -36,6 +40,8 @@ be changed in the settings.
 - **Import and export.** Passwords are brought over from browsers (Chrome, Edge, Firefox)
   and other password managers (Bitwarden, KeePassXC) through a CSV file; export goes
   to CSV or JSON.
+- **Sending entries.** Selected entries or a whole group can be saved to a separate
+  encrypted file with a password of its own and sent to a colleague or another computer.
 - **Several computers.** The vault file can live in a shared or cloud folder: changes made
   on different computers are merged instead of overwriting each other.
 - Locking by hand, after 5 minutes of inactivity and when Windows is locked.
@@ -101,7 +107,18 @@ place or the top level. A branch is collapsed with the arrow to the left of its 
 **Auto-type.** Click the username field on a website or in a program, switch to KeyBox,
 select an entry and press “Auto-type”. KeyBox minimises itself and types the username,
 `Tab` and the password into that window; whether `Enter` is pressed at the end is set in
-the settings. If another window becomes active in the meantime, typing stops.
+the settings. If another window becomes active in the meantime, typing stops. A password
+of several lines (a key) is not typed — copy it instead.
+
+**Sending entries.** Select entries and choose “Send…” in their context menu (or
+“⋯ → Send the selected entries…”); for a whole group, “Send the group…” in the menu of the
+group tree. KeyBox saves them to a small separate vault file together with the groups they
+are in, and encrypts it with a 16-character password that is easy to dictate. Previous
+passwords of the entries go into the file only if you tick that. Send the file and the
+password by different routes: the file by messenger or mail, the password by voice. On the
+other computer the file is opened in KeyBox (drag it onto `KeyBox.exe` and enter the
+password) or merged into one's own vault with “⋯ → Merge with a file…”. Sending the same
+entries again updates them at the other end instead of duplicating them.
 
 **Trash.** Deleted entries go to the trash, which is visible in the group tree while there
 is something in it. From there an entry can be put back or erased for good; after 30 days
@@ -110,7 +127,8 @@ entries are erased automatically. The previous passwords of an entry are in its 
 Deleting a group deletes its subgroups as well, but the entries stay: they move one level
 up — to the parent group or, if there is none, to “No group”.
 Settings, changing the master password, vault protection (key file), import, export,
-merging with another file and the About box are in the “⋯” menu on the right of the toolbar.
+sending entries, merging with another file and the About box are in the “⋯” menu on the
+right of the toolbar.
 
 ## Files and portability
 
@@ -178,6 +196,10 @@ merging with another file and the About box are in the “⋯” menu on the rig
   password ever get there. The master password is not kept in memory either — only the
   key derived from it, which is wiped on locking. The exception is export: an exported
   file is not encrypted, and the program warns about it.
+- **A file for sending entries** is encrypted like the vault (Argon2id, AES-256-GCM) with a
+  password of its own: 16 characters, about 80 random bits — far beyond guessing. It holds
+  only the chosen entries and their groups, without settings and (unless ticked) without
+  previous passwords.
 - A copied password is marked so that it stays out of the clipboard history (Win+V) and
   out of cloud synchronisation; it is erased after 30 seconds and when the program exits.
 - After the master password is changed the backup is re-encrypted too: the old password
@@ -317,15 +339,17 @@ tests\run-tests.cmd
   Argon2id (RFC 9106) and one-time codes (RFC 6238); detection of any changed bit of the
   file, truncated and foreign files, a wrong password, the key file, changing the password,
   the backup, no plain data on disk; all operations on groups and entries, the trash,
-  previous passwords; import of browser and password manager files; merging of copies —
+  previous passwords, merging groups; import of browser and password manager files;
+  sending entries in a file of their own and merging it into another vault; merging of copies —
   including a check on random edits that two copies always converge to the same contents.
 - **Format compatibility** (`tests\interop.js`, if Node.js is installed): an independent
   implementation writes a vault that KeyBox opens, and opens a vault written by KeyBox.
   Format version 2 is cross-checked if Node.js has Argon2 (version 24.7 and later).
 - **Interface** (`tests\UiTests.cs`): the test starts the real windows of the program and
-  walks the whole path of a user — creating a vault, groups (nested ones too), entries,
-  moving by menu and by drag and drop, search, sorting, the trash, previous passwords,
-  settings, auto-type, import and export, a failed write to disk, locking, signing in,
+  walks the whole path of a user — creating a vault, groups (nested ones too, and merging
+  them), entries, moving by menu and by drag and drop, search, sorting, the trash, previous
+  passwords, pasting a key of several lines, settings, auto-type, import and export, sending
+  entries, a failed write to disk, locking, signing in,
   changing the master password, the key file, two copies working with one file,
   auto-lock — and the same in English. The windows open beyond the edge of the screen
   and do not get in the way. The clipboard is checked in a separate invisible Windows

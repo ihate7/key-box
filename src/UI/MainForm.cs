@@ -252,6 +252,9 @@ namespace KeyBox.UI
             var miMerge = new ToolStripMenuItem(L.T("Объединить с файлом…", "Merge with a file…"));
             miMerge.Name = "miMerge";
             miMerge.Click += delegate { MergeWithFile(); };
+            var miShareSelected = new ToolStripMenuItem(L.T("Передать выделенные записи…", "Send the selected entries…"));
+            miShareSelected.Name = "miShareSelected";
+            miShareSelected.Click += delegate { ShareSelected(); };
             var miChangePassword = new ToolStripMenuItem(L.T("Сменить мастер-пароль…", "Change master password…"));
             miChangePassword.Name = "miChangePassword";
             miChangePassword.Click += delegate { ChangeMasterPassword(); };
@@ -268,6 +271,7 @@ namespace KeyBox.UI
             btnMore.DropDownItems.Add(new ToolStripSeparator());
             btnMore.DropDownItems.Add(miImport);
             btnMore.DropDownItems.Add(miExport);
+            btnMore.DropDownItems.Add(miShareSelected);
             btnMore.DropDownItems.Add(miMerge);
             btnMore.DropDownItems.Add(new ToolStripSeparator());
             btnMore.DropDownItems.Add(miAbout);
@@ -492,6 +496,8 @@ namespace KeyBox.UI
             miMove.DropDownItems.Add(new ToolStripMenuItem("…"));
             StyleMenu(miMove.DropDown);
             miMove.DropDownOpening += delegate { PopulateMoveMenu(miMove.DropDownItems); };
+            ToolStripMenuItem miShare = MenuItem(L.T("Передать…", "Send…"), null, delegate { ShareSelected(); });
+            miShare.Name = "miShare";
             ToolStripMenuItem miRestore = MenuItem(L.T("Восстановить", "Restore"), null, delegate { RestoreEntries(); });
             miRestore.Name = "miRestore";
             ToolStripMenuItem miDelete = MenuItem(L.T("Удалить", "Delete"), "Del", delegate { DeleteEntries(); });
@@ -506,7 +512,7 @@ namespace KeyBox.UI
             {
                 miAutoType, miAutoTypePassword, afterAutoType,
                 miCopyPassword, miCopyLogin, miCopyCode, miOpenSite, new ToolStripSeparator(),
-                miEdit, miHistory, miMove, miRestore, miDelete, miEmptyTrash, beforeAdd,
+                miEdit, miHistory, miMove, miShare, miRestore, miDelete, miEmptyTrash, beforeAdd,
                 miAdd
             });
             entryMenu.Opening += delegate
@@ -529,6 +535,8 @@ namespace KeyBox.UI
                 miAutoTypePassword.Enabled = selected == 1;
                 miEdit.Visible = !inTrash;
                 miMove.Visible = !inTrash;
+                miShare.Visible = !inTrash;
+                miShare.Enabled = selected > 0;
                 miRestore.Visible = inTrash;
                 miEmptyTrash.Visible = inTrash;
                 beforeAdd.Visible = !inTrash;
@@ -548,17 +556,21 @@ namespace KeyBox.UI
             ToolStripMenuItem miGroupAdd = MenuItem(L.T("Новая группа…", "New group…"), "Ctrl+G", delegate { AddGroup(); });
             ToolStripMenuItem miGroupEdit = MenuItem(L.T("Изменить…", "Edit…"), "F2", delegate { EditGroup(); });
             ToolStripMenuItem miGroupDelete = MenuItem(L.T("Удалить группу", "Delete group"), "Del", delegate { DeleteGroup(); });
+            ToolStripMenuItem miGroupShare = MenuItem(L.T("Передать группу…", "Send the group…"), null, delegate { ShareGroup(); });
+            miGroupShare.Name = "miGroupShare";
             ToolStripMenuItem miTrashEmpty = MenuItem(L.T("Очистить корзину…", "Empty the trash…"), "Del", delegate { EmptyTrash(); });
             miTrashEmpty.Name = "miTrashEmpty";
-            groupMenu.Items.AddRange(new ToolStripItem[] { miGroupAdd, new ToolStripSeparator(), miGroupEdit, miGroupDelete, miTrashEmpty });
+            groupMenu.Items.AddRange(new ToolStripItem[] { miGroupAdd, new ToolStripSeparator(), miGroupEdit, miGroupShare, miGroupDelete, miTrashEmpty });
             groupMenu.Opening += delegate
             {
                 bool isGroup = SelectedGroup() != null;
                 bool isTrash = filter.Kind == FilterKind.Trash;
                 miGroupEdit.Enabled = isGroup;
                 miGroupDelete.Enabled = isGroup;
+                miGroupShare.Enabled = isGroup;
                 miGroupEdit.Visible = !isTrash;
                 miGroupDelete.Visible = !isTrash;
+                miGroupShare.Visible = !isTrash;
                 miTrashEmpty.Visible = isTrash;
             };
             treeGroups.ContextMenuStrip = groupMenu;
@@ -1519,6 +1531,12 @@ namespace KeyBox.UI
         {
             Entry entry = SingleSelected();
             if (entry == null || entry.IsDeleted) return;
+            if (AutoType.IsMultiline(entry.Password))
+            {
+                Flash(L.T("Пароль этой записи — из нескольких строк, автоввод его не набирает: скопируйте его",
+                          "The password of this entry has several lines, auto-type does not type it: copy it instead"));
+                return;
+            }
 
             List<AutoTypeStep> steps = AutoType.Plan(passwordOnly ? "" : entry.Login, entry.Password, settings.AutoTypeEnter);
             if (steps.Count == 0)
@@ -1731,6 +1749,11 @@ namespace KeyBox.UI
             using (var dialog = new GroupForm(Data, group, group.ParentId))
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK || LockRequested) return;
+                if (dialog.MergeTarget != null)
+                {
+                    MergeGroups(group, dialog.MergeTarget);
+                    return;
+                }
 
                 bool moved = dialog.ParentId != group.ParentId;
                 bool changed;
@@ -1754,9 +1777,94 @@ namespace KeyBox.UI
             }
         }
 
+        /// <summary>«Передать»: выделенные записи — в отдельный файл под своим паролем.</summary>
+        internal void ShareSelected()
+        {
+            var ids = new List<string>();
+            foreach (string id in SelectedIds())
+            {
+                Entry entry = Data.FindEntry(id);
+                if (entry != null && !entry.IsDeleted) ids.Add(id);
+            }
+            if (ids.Count == 0)
+            {
+                Flash(L.T("Выделите записи, которые нужно передать", "Select the entries to send"));
+                return;
+            }
+            ShareEntries(ids, L.F("Выделено записей: {0}.", "Selected entries: {0}.", ids.Count));
+        }
+
+        /// <summary>«Передать группу»: все записи группы и её подгрупп — в отдельный файл.</summary>
+        internal void ShareGroup()
+        {
+            Group group = SelectedGroup();
+            if (group == null) return;
+            List<string> ids = Data.EntriesInBranch(group.Id);
+            if (ids.Count == 0)
+            {
+                Flash(L.T("В этой группе нет записей — передавать нечего", "This group has no entries, there is nothing to send"));
+                return;
+            }
+            ShareEntries(ids, L.F("Группа «{0}» вместе с подгруппами: {1}.", "The group “{0}” together with its subgroups: {1}.",
+                Ui.Shorten(Data.GroupPath(group.Id), 60), L.Plural(ids.Count, "запись", "записи", "записей", "entry", "entries")));
+        }
+
+        private void ShareEntries(List<string> ids, string what)
+        {
+            string path;
+            int count;
+            using (var dialog = new ShareForm(Data, ids, what, session.FilePath, settings.ClipboardSeconds))
+            {
+                dialog.ShowDialog(this);
+                if (LockRequested) return;
+                path = dialog.SavedPath;
+                count = dialog.SavedCount;
+            }
+            if (path != null)
+            {
+                Flash(L.F("Файл для передачи сохранён: «{0}», записей: {1}", "The file to send is saved: “{0}”, entries: {1}",
+                    Path.GetFileName(path), count));
+            }
+        }
+
+        /// <summary>
+        /// Объединяет группу с одноимённой: всё содержимое переезжает в целевую, сама группа исчезает.
+        /// </summary>
+        private void MergeGroups(Group source, Group target)
+        {
+            int moved;
+            try
+            {
+                moved = Data.MergeGroup(source.Id, target.Id);
+            }
+            catch (ValidationException ex)
+            {
+                MsgBox.Error(this, L.T("Объединение групп", "Merge groups"), ex.Message);
+                RefreshAll();
+                return;
+            }
+
+            SaveVault();
+            SetSearchSilently("");
+            filter = GroupFilter.ForGroup(target.Id);
+            RefreshAll();
+            Flash(L.F("Группы объединены в «{0}»; перенесено: {1}", "Groups merged into “{0}”; moved: {1}",
+                Ui.Shorten(Data.GroupPath(target.Id), 60), L.Plural(moved, "запись", "записи", "записей", "entry", "entries")));
+        }
+
         /// <summary>Переносит группу в другую (null — на верхний уровень); используется при перетаскивании.</summary>
         private void MoveGroup(string groupId, string parentId)
         {
+            // Там уже есть группа с тем же названием — их можно объединить.
+            Group group = Data.FindGroup(groupId);
+            Group twin = group == null ? null : Data.FindSiblingByName(group.Name, parentId, groupId);
+            if (twin != null && Data.ValidateGroupParent(groupId, parentId) == null)
+            {
+                if (GroupForm.ConfirmMerge(this, group, twin) && !LockRequested) MergeGroups(group, twin);
+                else RefreshAll();
+                return;
+            }
+
             bool changed;
             try
             {

@@ -134,7 +134,25 @@ namespace KeyBox.Vault
             return Create(path, password, null, KdfParameters.Pbkdf2(iterations, Cng.RandomBytes(VaultFormat.SaltSize)));
         }
 
+        /// <summary>
+        /// Создаёт отдельный файл хранилища с этими данными под своим паролем (Argon2id, без ключевого
+        /// файла) — например, записи для передачи на другой компьютер. Файла ещё не должно быть;
+        /// записывается он один раз, поэтому резервной копии рядом не появляется.
+        /// </summary>
+        public static void WriteNew(string path, string password, VaultData data)
+        {
+            if (data == null) throw new ArgumentNullException("data");
+            using (Create(path, password, null, KdfParameters.Argon2(Cng.RandomBytes(VaultFormat.SaltSize), false), data))
+            {
+            }
+        }
+
         private static VaultSession Create(string path, string password, byte[] keyFile, KdfParameters parameters)
+        {
+            return Create(path, password, keyFile, parameters, null);
+        }
+
+        private static VaultSession Create(string path, string password, byte[] keyFile, KdfParameters parameters, VaultData initial)
         {
             if (File.Exists(path))
             {
@@ -149,7 +167,7 @@ namespace KeyBox.Vault
             try
             {
                 session.key = VaultFormat.DeriveKey(password, session.keyFileHash, parameters);
-                session.Data = VaultData.CreateEmpty();
+                session.Data = initial ?? VaultData.CreateEmpty();
                 session.Save();
             }
             catch

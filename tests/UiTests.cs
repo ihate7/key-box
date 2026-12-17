@@ -131,11 +131,13 @@ namespace KeyBox.Tests
             Run("groups: rename and delete", RenameAndDeleteGroup);
             Run("long texts do not break the layout", LongTexts);
             Run("nested groups: subgroups, paths, moving and deleting branches", NestedGroups);
+            Run("groups: merging namesakes by renaming and by dragging", MergeNamesakeGroups);
             Run("website and one-time codes", WebsiteAndCodes);
             Run("previous passwords of an entry", PasswordHistory);
             Run("settings: stored in the vault and applied at once", Settings);
             Run("auto-type: sequence, safety checks, messages", AutoTyping);
             Run("import from a browser file and export", ImportAndExport);
+            Run("sending entries: a file of their own with its own password", SendEntries);
             if (Array.IndexOf(args, "--real-input") >= 0)
             {
                 Run("auto-type: real keystrokes reach a window", RealAutoType);
@@ -281,6 +283,7 @@ namespace KeyBox.Tests
                     Run("clipboard: an empty password is not copied", ClipboardEmptyPassword);
                     Run("clipboard: one-time code", ClipboardOneTimeCode);
                     Run("clipboard: a previous password from the history window", ClipboardHistoryCopy);
+                    Run("clipboard: a key of several lines is pasted whole", ClipboardSeveralLines);
 
                     main.Close();
                     session.Dispose();
@@ -943,9 +946,15 @@ namespace KeyBox.Tests
                 Check(input.Text == "Работа", "current name is offered");
                 Check(Find<ComboBox>(box, "cmbParent").SelectedItem.ToString() == "Верхний уровень", "current place is offered");
 
+                // Название соседней группы: KeyBox предлагает объединить их; отказ оставляет окно открытым.
                 input.Text = "личное";
-                Click(box, "btnOk");
-                Check(box.Visible && error.Visible && error.Text.Contains("уже существует"), "name of another group is rejected");
+                Drive<MsgBox>(delegate { Click(box, "btnOk"); }, delegate(MsgBox question)
+                {
+                    string text = Find<Label>(question, "lblText").Text;
+                    Check(text.Contains("уже есть группа «Личное»") && text.Contains("Объединить"), "a merge is offered for the name of another group: " + text);
+                    Click(question, "btnCancel");
+                });
+                Check(box.Visible && box.DialogResult == DialogResult.None && !error.Visible, "refusing the merge keeps the dialog open");
 
                 input.Text = "Работа и проекты";
                 Click(box, "btnOk");
@@ -1140,6 +1149,58 @@ namespace KeyBox.Tests
                 form.Close();
             }
             ClipboardGuard.ClearIfOwned();
+        }
+
+        /// <summary>
+        /// Поле пароля вставляет ключ из нескольких строк целиком (обычное однострочное поле Windows
+        /// взяло бы только первую строку), а скопированный обратно ключ совпадает с исходным.
+        /// </summary>
+        private static void ClipboardSeveralLines()
+        {
+            const string key = "-----BEGIN OPENSSH PRIVATE KEY-----\r\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU\r\nAAAAC3NzaC1lZDI1NTE5AAAAIA\r\n-----END OPENSSH PRIVATE KEY-----\r\n";
+            using (var form = new Form())
+            {
+                var box = new SecretBox();
+                box.UseSystemPasswordChar = true;
+                box.MaxLength = VaultData.MaxPasswordLength;
+                form.Controls.Add(box);
+                form.Show();
+                Pump(50);
+
+                Clipboard.SetText(key);
+                box.Paste();
+                Check(box.Text == key, "the key is pasted whole, with its line breaks: " + box.Text.Length + " of " + key.Length);
+
+                box.Text = "";
+                Clipboard.SetText("one-line-secret\r\n");
+                box.Paste();
+                Check(box.Text == "one-line-secret", "a line copied together with its line break is pasted without it: " + box.Text);
+
+                box.Text = "abc";
+                box.SelectionStart = 1;
+                box.SelectionLength = 1;
+                Clipboard.SetText("x\r\ny");
+                box.Paste();
+                Check(box.Text == "ax\r\nyc", "the selection is replaced");
+
+                string almostFull = new string('k', VaultData.MaxPasswordLength - 2);
+                box.Text = almostFull;
+                box.SelectionStart = almostFull.Length;
+                Clipboard.SetText("1\r\n2\r\n3");
+                box.Paste();
+                Check(box.Text == almostFull, "a paste that does not fit is refused rather than cut");
+                form.Close();
+            }
+
+            // Запись с таким ключом копируется обратно без потерь.
+            Entry mail = FindEntry("Почта Gmail");
+            string previous = mail.Password;
+            session.Data.UpdateEntry(mail.Id, null, mail.Login, key, mail.Description);
+            SelectEntries("Почта Gmail");
+            ClickTool("toolbar", "btnCopyPassword");
+            Check(Clipboard.GetText() == key, "the key is copied back exactly");
+            ClipboardGuard.ClearIfOwned();
+            session.Data.UpdateEntry(mail.Id, null, mail.Login, previous, mail.Description);
         }
 
         /// <summary>
@@ -1506,6 +1567,18 @@ namespace KeyBox.Tests
                 Key(Keys.Control | Keys.T);
                 Check(typing.Sent.Count == 0 && typing.Minimized == 0 && StatusText("lblMessage").Contains("вводить нечего"), "an empty entry: " + StatusText("lblMessage"));
 
+                // Пароль из нескольких строк (ключ) не набирается: переводы строк стали бы нажатиями Enter.
+                Entry entry = FindEntry("Только описание");
+                session.Data.UpdateEntry(entry.Id, null, "user", "-----BEGIN KEY-----\r\nAAAA\r\n-----END KEY-----", entry.Description);
+                InvokeMain("RefreshAll");
+                SelectEntries("Только описание");
+                typing = new FakeTyping();
+                AutoType.Driver = typing;
+                Key(Keys.Control | Keys.T);
+                Check(typing.Sent.Count == 0 && typing.Minimized == 0 && StatusText("lblMessage").Contains("из нескольких строк"),
+                    "a password of several lines is not typed: " + StatusText("lblMessage"));
+                Check(AutoType.IsMultiline("a\nb") && AutoType.IsMultiline("a\r") && !AutoType.IsMultiline("ab") && !AutoType.IsMultiline(null), "line breaks are recognised");
+
                 ClickTool("toolbar", "btnDelete");
                 SelectGroup("Корзина");
                 SelectEntries("Только описание");
@@ -1671,6 +1744,175 @@ namespace KeyBox.Tests
             SelectGroup(group);
             Drive<MsgBox>(delegate { ClickTool("groupBar", "btnGroupDelete"); }, delegate(MsgBox box) { Click(box, "btnOk"); });
             Check(session.Data.Groups.Count == 2 && session.Data.Entries.Count == 7, "the vault is back to its previous shape");
+        }
+
+        /// <summary>
+        /// «Передать»: выделенные записи и группа целиком уходят в отдельный файл под своим паролем;
+        /// поверх файла своего хранилища сохранить нельзя. В конце всё созданное убирается.
+        /// </summary>
+        private static void SendEntries()
+        {
+            int groupsBefore = session.Data.Groups.Count;
+            int entriesBefore = session.Data.Entries.Count;
+            string target = Path.Combine(workDir, "transfer.vault");
+            if (File.Exists(target)) File.Delete(target);
+            string suggested = null;
+            string picked = target;
+            Ui.FilePicker = delegate(bool save, string name) { suggested = name; return picked; };
+            try
+            {
+                ContextMenuStrip entriesMenu = Find<ListView>(main, "lvEntries").ContextMenuStrip;
+                ContextMenuStrip groupsMenu = Find<TreeView>(main, "treeGroups").ContextMenuStrip;
+                Check(entriesMenu.Items.Find("miShare", false).Length == 1 && groupsMenu.Items.Find("miGroupShare", false).Length == 1,
+                    "the entry and group menus have the command");
+
+                // Выделенные записи: пароль легко продиктовать, по просьбе — другой; после сохранения окно показывает итог.
+                SelectGroup("Все записи");
+                SelectEntries("Почта Gmail", "Ozon");
+                string password = null;
+                Drive<ShareForm>(delegate { ClickTool("toolbar", "miShareSelected"); }, delegate(ShareForm f)
+                {
+                    Check(Find<Label>(f, "lblIntro").Text.StartsWith("Выделено записей: 2."), "what is sent: " + Find<Label>(f, "lblIntro").Text);
+                    string first = f.FilePassword;
+                    Check(System.Text.RegularExpressions.Regex.IsMatch(first, "^[a-km-np-z2-9]{4}(-[a-km-np-z2-9]{4}){3}$"), "a password easy to dictate: " + first);
+                    Click(f, "btnNew");
+                    Check(f.FilePassword != first, "another password on request");
+                    password = f.FilePassword;
+                    Check(!Find<CheckBox>(f, "chkHistory").Checked, "previous passwords stay at home unless asked");
+                    Shot(f, "35-send-entries");
+                    Click(f, "btnSave");
+                    Check(f.SavedPath == target && Find<Label>(f, "lblIntro").Text.StartsWith("Готово: «transfer.vault», записей: 2.") &&
+                          Find<Button>(f, "btnSave").Text == "Готово" && !Find<Button>(f, "btnCancel").Visible && !Find<Button>(f, "btnNew").Enabled &&
+                          f.FilePassword == password, "the result is shown together with the password: " + Find<Label>(f, "lblIntro").Text);
+                    Click(f, "btnSave");
+                });
+                Check(suggested != null && suggested.StartsWith("keybox-transfer-", StringComparison.Ordinal) && suggested.EndsWith(".vault", StringComparison.Ordinal),
+                    "the suggested name: " + suggested);
+                Check(StatusText("lblMessage") == "Файл для передачи сохранён: «transfer.vault», записей: 2", "status: " + StatusText("lblMessage"));
+                using (VaultSession sent = VaultSession.Open(target, password))
+                {
+                    Check(sent.Data.Entries.Count == 2 && sent.Data.FindEntry(FindEntry("Почта Gmail").Id) != null && sent.Data.FindEntry(FindEntry("Ozon").Id) != null &&
+                          sent.Data.Settings == null, "the file holds just these entries");
+                }
+
+                // Группа целиком, с подгруппой, — из меню дерева групп; прежний файл с тем же именем заменяется.
+                AddGroup("Передача");
+                AddGroup("Внутри", "Передача");
+                AddEntry("Запись П1", "u1", "pass-1", "Передача");
+                AddEntry("Запись П2", "u2", "pass-2", "Передача / Внутри");
+                SelectGroup("Передача");
+                Drive<ShareForm>(delegate { main.ShareGroup(); }, delegate(ShareForm f)
+                {
+                    Check(Find<Label>(f, "lblIntro").Text.StartsWith("Группа «Передача» вместе с подгруппами: 2 записи."), "the group: " + Find<Label>(f, "lblIntro").Text);
+                    password = f.FilePassword;
+                    Click(f, "btnSave");
+                    Click(f, "btnSave");
+                });
+                using (VaultSession sent = VaultSession.Open(target, password))
+                {
+                    Check(sent.Data.Entries.Count == 2 && sent.Data.Groups.Count == 2 &&
+                          sent.Data.GroupPath(sent.Data.FindEntry(FindEntry("Запись П2").Id).GroupId) == "Передача / Внутри", "the whole branch is sent");
+                }
+
+                // Поверх файла своего хранилища — нельзя, окно остаётся открытым.
+                picked = vaultPath;
+                SelectGroup("Все записи");
+                SelectEntries("Почта Gmail");
+                Drive<ShareForm>(delegate { ClickTool("toolbar", "miShareSelected"); }, delegate(ShareForm f)
+                {
+                    Drive<MsgBox>(delegate { Click(f, "btnSave"); }, delegate(MsgBox box)
+                    {
+                        Check(Find<Label>(box, "lblText").Text.Contains("файл вашего хранилища"), "refused: " + Find<Label>(box, "lblText").Text);
+                        Click(box, "btnOk");
+                    });
+                    Check(f.Visible && f.SavedPath == null, "the window stays open");
+                    Click(f, "btnCancel");
+                });
+                using (VaultSession copy = VaultSession.Open(vaultPath, MasterPassword))
+                {
+                    Check(copy.Data.Entries.Count == session.Data.Entries.Count, "the vault file is untouched");
+                }
+
+                // Ничего не выделено — передавать нечего.
+                Entries.SelectedItems.Clear();
+                Pump(30);
+                ClickTool("toolbar", "miShareSelected");
+                Check(StatusText("lblMessage") == "Выделите записи, которые нужно передать", "nothing selected: " + StatusText("lblMessage"));
+            }
+            finally
+            {
+                Ui.FilePicker = null;
+                if (File.Exists(target)) File.Delete(target);
+            }
+
+            // Убираем за собой.
+            session.Data.DeleteEntries(new[] { FindEntry("Запись П1").Id, FindEntry("Запись П2").Id });
+            session.Data.DeleteGroup(GroupId("Передача"));
+            session.Save();
+            InvokeMain("RefreshAll");
+            Check(session.Data.Groups.Count == groupsBefore && session.Data.Entries.Count == entriesBefore, "the vault is back to its previous shape");
+        }
+
+        /// <summary>
+        /// Объединение одноимённых групп: при переименовании и при перетаскивании. Подгруппы-тёзки
+        /// тоже объединяются, записи переезжают вместе с ними. В конце всё созданное убирается.
+        /// </summary>
+        private static void MergeNamesakeGroups()
+        {
+            int groupsBefore = session.Data.Groups.Count;
+            int entriesBefore = session.Data.Entries.Count;
+
+            AddGroup("Склад");
+            AddGroup("Склад-2");
+            AddGroup("Ключи", "Склад");
+            AddGroup("Ключи", "Склад-2");
+            AddEntry("Запись А", "a", "pa", "Склад / Ключи");
+            AddEntry("Запись Б", "b", "pb", "Склад-2 / Ключи");
+            AddEntry("Запись В", "c", "pc", "Склад-2");
+
+            // Переименование в название соседней группы — объединение после вопроса.
+            SelectGroup("Склад-2");
+            Drive<MsgBox>(delegate
+            {
+                Drive<GroupForm>(delegate { ClickTool("groupBar", "btnGroupEdit"); }, delegate(GroupForm f)
+                {
+                    Find<TextBox>(f, "txtName").Text = "склад";
+                    Click(f, "btnOk");
+                });
+            }, delegate(MsgBox box)
+            {
+                string text = Find<Label>(box, "lblText").Text;
+                Check(text.Contains("уже есть группа «Склад»") && text.Contains("в группе «Склад-2»") && text.Contains("Объединить"), "the merge is explained: " + text);
+                Shot(box, "29-merge-groups");
+                Click(box, "btnOk");
+            });
+            Check(!HasGroup("Склад-2") && HasGroup("Склад / Ключи") && !HasGroup("Склад / Ключи / Ключи"), "merged, the same-named subgroups too");
+            Check(SelectedGroup() == "Склад" && StatusText("lblMessage") == "Группы объединены в «Склад»; перенесено: 2 записи", "status: " + StatusText("lblMessage"));
+            Check(session.Data.GroupPath(FindEntry("Запись Б").GroupId) == "Склад / Ключи" && session.Data.GroupPath(FindEntry("Запись В").GroupId) == "Склад",
+                "the entries follow their groups");
+
+            // Перетаскивание туда, где есть тёзка, — тоже объединение.
+            AddGroup("Ключи");
+            AddEntry("Запись Г", "d", "pd", "Ключи");
+            DragEventArgs drop = DragArgs(new DataObject("KeyBox.GroupId", GroupId("Ключи")), "Склад");
+            Raise(Tree, "OnDragOver", drop);
+            Drive<MsgBox>(delegate { Raise(Tree, "OnDragDrop", drop); }, delegate(MsgBox box) { Click(box, "btnOk"); });
+            Pump(50);
+            Check(!HasGroup("Ключи") && session.Data.GroupPath(FindEntry("Запись Г").GroupId) == "Склад / Ключи", "dragging onto a namesake merges");
+            using (VaultSession copy = VaultSession.Open(vaultPath, MasterPassword))
+            {
+                Check(copy.Data.Groups.Count == session.Data.Groups.Count && copy.Data.FindEntry(FindEntry("Запись Г").Id).GroupId == FindEntry("Запись Г").GroupId,
+                    "the merge is written to the file");
+            }
+
+            // Убираем за собой.
+            var ids = new List<string>();
+            foreach (string title in new[] { "Запись А", "Запись Б", "Запись В", "Запись Г" }) ids.Add(FindEntry(title).Id);
+            session.Data.DeleteEntries(ids);
+            session.Data.DeleteGroup(GroupId("Склад"));
+            session.Save();
+            InvokeMain("RefreshAll");
+            Check(session.Data.Groups.Count == groupsBefore && session.Data.Entries.Count == entriesBefore, "the vault is back to its previous shape");
         }
 
         /// <summary>
@@ -2203,17 +2445,18 @@ namespace KeyBox.Tests
             Pump(50);
             SameList(new[] { "Все записи", "Личное", "Работа и проекты", "> Серверы и стенды", "Тестовые", "Без группы" }, GroupNames(), "a subgroup is dropped onto the top level");
 
-            // Одинаковые названия на одном уровне: перенос отклоняется с объяснением.
+            // Одинаковые названия на одном уровне: KeyBox предлагает объединить группы; отказ ничего не меняет.
             AddGroup("Тестовые", "Личное");
             DragEventArgs clash = DragArgs(new DataObject("KeyBox.GroupId", GroupId("Личное / Тестовые")), "Все записи");
             Raise(tree, "OnDragOver", clash);
             Check(clash.Effect == DragDropEffects.Move, "the place itself is allowed");
             Drive<MsgBox>(delegate { Raise(Tree, "OnDragDrop", clash); }, delegate(MsgBox box)
             {
-                Check(Find<Label>(box, "lblText").Text.Contains("уже существует"), "the clash is explained: " + Find<Label>(box, "lblText").Text);
-                Click(box, "btnOk");
+                string text = Find<Label>(box, "lblText").Text;
+                Check(text.Contains("уже есть группа «Тестовые»") && text.Contains("Объединить"), "a merge is offered: " + text);
+                Click(box, "btnCancel");
             });
-            Check(HasGroup("Личное / Тестовые"), "the group stays where it was");
+            Check(HasGroup("Личное / Тестовые") && HasGroup("Тестовые"), "refusing leaves both groups where they were");
 
             // --- Удаление. Пустая подгруппа: простой вопрос, выбранной становится родительская группа.
             SelectGroup("Личное / Тестовые");
@@ -3038,6 +3281,32 @@ namespace KeyBox.Tests
                 Pump(30);
                 Check(StatusText("lblMessage").StartsWith("Moved to") && StatusText("lblMessage").EndsWith(": 1 entry"), "status: " + StatusText("lblMessage"));
                 CheckEnglish(main);
+
+                // Передача записей: окно и итог — по-английски.
+                string sendPath = Path.Combine(workDir, "send-" + EnglishVaultName);
+                if (File.Exists(sendPath)) File.Delete(sendPath);
+                Ui.FilePicker = delegate(bool save, string suggested) { return sendPath; };
+                try
+                {
+                    SelectEntries("GitLab");
+                    Drive<ShareForm>(delegate { ClickTool("toolbar", "miShareSelected"); }, delegate(ShareForm f)
+                    {
+                        Check(f.Text == "Send entries" && Find<Label>(f, "lblIntro").Text.StartsWith("Selected entries: 1."), "the send window: " + Find<Label>(f, "lblIntro").Text);
+                        CheckEnglish(f);
+                        Shot(f, "en-07-send");
+                        Click(f, "btnSave");
+                        Check(Find<Label>(f, "lblIntro").Text.StartsWith("Done: “send-"), "done: " + Find<Label>(f, "lblIntro").Text);
+                        CheckEnglish(f);
+                        Click(f, "btnSave");
+                    });
+                    Check(StatusText("lblMessage").StartsWith("The file to send is saved: “send-") && StatusText("lblMessage").EndsWith("entries: 1"),
+                        "status: " + StatusText("lblMessage"));
+                }
+                finally
+                {
+                    Ui.FilePicker = null;
+                    if (File.Exists(sendPath)) File.Delete(sendPath);
+                }
 
                 main.Close();
                 Pump(50);

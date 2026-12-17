@@ -76,6 +76,7 @@ namespace KeyBox.Tests
             Run("nested groups: deleting a branch moves entries one level up", NestedGroupsDelete);
             Run("nested groups: filter and search", NestedGroupsQuery);
             Run("nested groups: file versions 1 and 2, broken links", NestedGroupsJson);
+            Run("groups: merging namesakes, limits, copies converge", GroupMerging);
             Run("totp: RFC 6238 known answers", TotpKnownAnswers);
             Run("totp: key formats", TotpKeyFormats);
             Run("model: website and one-time code key", ModelWebsiteAndTotp);
@@ -87,6 +88,7 @@ namespace KeyBox.Tests
             Run("merge: deletions, the trash and resurrection", MergeDeletions);
             Run("merge: groups renamed, moved, deleted, duplicated", MergeGroups);
             Run("merge: settings and the order of merging", MergeSettingsAndSymmetry);
+            Run("transfer: chosen entries in a file of their own, merged elsewhere", TransferEntries);
             Run("shared file: two open copies do not overwrite each other", SharedFileMerge);
             Run("shared file: a check picks up changes and writes back what is missing", SharedFileReload);
             Run("shared file: password changed elsewhere, newer version, damaged file", SharedFileConflict);
@@ -663,6 +665,14 @@ namespace KeyBox.Tests
             ExpectValidation(delegate { data.AddEntry(null, "x", "", new string('x', VaultData.MaxDescriptionLength + 1)); });
             Check(data.Entries.Count == 1, "invalid entries are not added");
 
+            // Пароль может быть ключом на несколько строк: до 10 000 символов, переводы строк сохраняются.
+            Check(VaultData.MaxPasswordLength == 10000, "the password limit fits keys and certificates");
+            string key = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + new string('A', 3200) + "\n-----END OPENSSH PRIVATE KEY-----\n";
+            Entry withKey = data.AddEntry(null, "deploy", key, "SSH-ключ");
+            Check(VaultData.FromJson(data.ToJson()).FindEntry(withKey.Id).Password == key, "a key of several lines survives a round trip");
+            data.DeleteEntries(new[] { withKey.Id });
+            Check(data.Entries.Count == 1, "the key entry is removed again");
+
             Entry loginOnly = data.AddEntry(null, "admin", "", "");
             Entry descriptionOnly = data.AddEntry(null, "", "1234", "PIN карты");
             Check(loginOnly.GroupId == null && descriptionOnly.Login == "", "partial entries are allowed");
@@ -879,6 +889,116 @@ namespace KeyBox.Tests
             data.RenameGroup(alpha.Id, "Бета");
             Check(alpha.Name == "Бета" && alpha.ParentId == projects.Id, "rename keeps the parent");
             Check(clash.ParentId == work.Id && clash.Name == "Проекты", "other groups are untouched");
+        }
+
+        private static void GroupMerging()
+        {
+            // Своя группа проектов и такая же, заведённая в другом месте (например, при переносе паролей).
+            VaultData data = VaultData.CreateEmpty();
+            Group mine = data.AddGroup("projects");
+            Group lider = data.AddGroup("lider", mine.Id);
+            Group hmax = data.AddGroup("hmax", mine.Id);
+            data.AddEntry(lider.Id, "admin", "p1", "Вход в 1С");
+            data.AddEntry(hmax.Id, "x", "p2", "hmax вручную");
+            Group other = data.AddGroup("Проекты");
+            Group shop = data.AddGroup("shop", other.Id);
+            Group demo = data.AddGroup("демо", shop.Id);
+            Group otherHmax = data.AddGroup("HMAX", other.Id);
+            data.AddEntry(shop.Id, "portal", "p3", "Сервер");
+            data.AddEntry(demo.Id, "", "k", "Ключ демо");
+            Entry fromOther = data.AddEntry(otherHmax.Id, "y", "p4", "hmax из другого места");
+            VaultData before = VaultData.FromJson(data.ToJson());
+
+            // Тёзка находится без учёта регистра; при объединении подгруппы переезжают, подгруппы-тёзки сливаются.
+            Check(data.FindSiblingByName("PROJECTS", null, other.Id) == mine && data.FindSiblingByName("projects", null, mine.Id) == null,
+                "a namesake is found regardless of case, the group itself is not its own namesake");
+            int moved = data.MergeGroup(other.Id, mine.Id);
+            Check(moved == 3 && data.FindGroup(other.Id) == null && data.IsRemoved(other.Id), "the merged group disappears: " + moved);
+            Check(data.GroupPath(shop.Id) == "projects / shop" && data.GroupPath(demo.Id) == "projects / shop / демо", "subgroups move with their subgroups");
+            Check(data.FindGroup(otherHmax.Id) == null && data.IsRemoved(otherHmax.Id) && fromOther.GroupId == hmax.Id && data.ChildrenOf(mine.Id).Count == 3,
+                "same-named subgroups merge, their entries follow");
+            Check(data.LiveCount == 5, "no entry is lost");
+
+            // Ограничения: с собой, со своей подгруппой, слишком глубоко.
+            ExpectValidation(delegate { data.MergeGroup(lider.Id, lider.Id); });
+            ExpectValidation(delegate { data.MergeGroup(mine.Id, lider.Id); });
+            Group deep = data.AddGroup("Уровень 1");
+            for (int level = 2; level <= VaultData.MaxGroupDepth; level++) deep = data.AddGroup("Уровень " + level, deep.Id);
+            Group shallow = data.AddGroup("Неглубокая");
+            data.AddGroup("Внутри", shallow.Id);
+            ExpectValidation(delegate { data.MergeGroup(shallow.Id, deep.Id); });
+            Check(data.FindGroup(shallow.Id) != null, "a refused merge changes nothing");
+
+            // Копия, где группы не объединяли, сходится с этой, и запись, добавленная там
+            // в исчезнувшую группу, оказывается в той, куда ушло её содержимое.
+            Entry late = before.AddEntry(shop.Id, "late", "p5", "Добавлено в другой копии");
+            Entry lateHmax = before.AddEntry(otherHmax.Id, "z", "p6", "Ещё одна из другой копии");
+            data.Merge(before);
+            before.Merge(data);
+            Check(data.ContentEquals(before), "both copies converge");
+            Check(data.FindEntry(late.Id).GroupId == shop.Id && data.FindEntry(lateHmax.Id).GroupId == hmax.Id && data.FindGroup(other.Id) == null,
+                "entries from the other copy land where the merged groups went");
+        }
+
+        private static void TransferEntries()
+        {
+            // Хранилище отправителя: записи в группах, у одной — прежние пароли, одна в корзине.
+            VaultData data = VaultData.CreateEmpty();
+            Group work = data.AddGroup("Работа");
+            Group servers = data.AddGroup("Серверы", work.Id);
+            Group personal = data.AddGroup("Личное");
+            Entry db = data.AddEntry(servers.Id, "postgres", "old-1", "База");
+            data.UpdateEntry(db.Id, servers.Id, "postgres", "new-2", "База");
+            Entry panel = data.AddEntry(work.Id, "admin", "p-panel", "Панель");
+            data.AddEntry(personal.Id, "me", "p-bank", "Банк");
+            Entry trashed = data.AddEntry(servers.Id, "x", "p-x", "В корзине");
+            data.TrashEntries(new[] { trashed.Id });
+            VaultSettings mine = data.EffectiveSettings;
+            mine.AutoLockMinutes = 1;
+            data.UpdateSettings(mine);
+
+            // В файл попадают только выбранные живые записи и их группы — со всем путём, без лишнего.
+            VaultData share = data.ExtractEntries(new[] { db.Id, panel.Id, trashed.Id, "no-such-id", db.Id }, false);
+            Check(share.Entries.Count == 2 && share.FindEntry(db.Id).Password == "new-2" && share.FindEntry(db.Id).History == null,
+                "only the chosen live entries, without previous passwords");
+            Check(share.Groups.Count == 2 && share.FindGroup(servers.Id).ParentId == work.Id && share.FindGroup(personal.Id) == null,
+                "their groups with the whole path and nothing else");
+            Check(share.Settings == null && share.Removed == null && share.TrashCount == 0, "no settings, no trash, no traces of deletion");
+            Check(data.ExtractEntries(new[] { db.Id }, true).FindEntry(db.Id).History.Count == 1, "previous passwords only on request");
+            List<string> branch = data.EntriesInBranch(work.Id);
+            Check(branch.Count == 2 && branch.Contains(db.Id) && branch.Contains(panel.Id), "a group: its entries and those of its subgroups, without the trash");
+
+            // Отдельный файл под своим паролем, без резервной копии рядом; поверх существующего — отказ.
+            string path = Path.Combine(workDir, "transfer.vault");
+            foreach (string file in new[] { path, path + ".bak" }) if (File.Exists(file)) File.Delete(file);
+            VaultSession.WriteNew(path, "abcd-efgh-jkmn-pqrs", share);
+            Check(File.Exists(path) && !File.Exists(path + ".bak"), "one file and no backup next to it");
+            ExpectVaultError(VaultError.Io, delegate { VaultSession.WriteNew(path, "other", share); });
+            ExpectVaultError(VaultError.WrongPassword, delegate { VaultSession.Open(path, "abcd-efgh-jkmn-pqrz").Dispose(); });
+            VaultData received;
+            using (VaultSession opened = VaultSession.Open(path, "abcd-efgh-jkmn-pqrs"))
+            {
+                received = opened.Data;
+                Check(received.Entries.Count == 2 && received.GroupPath(received.FindEntry(db.Id).GroupId) == "Работа / Серверы", "the file opens with its password");
+            }
+            Check(VaultSession.Peek(path).Kdf.IsArgon2 && !VaultSession.Peek(path).Kdf.KeyFile, "Argon2id and no key file");
+
+            // Получатель вливает файл в своё хранилище: записи и группы появляются, его настройки не меняются.
+            VaultData colleague = VaultData.CreateEmpty();
+            colleague.AddEntry(null, "own", "p-own", "Своё");
+            VaultSettings his = colleague.EffectiveSettings;
+            his.AutoLockMinutes = 15;
+            colleague.UpdateSettings(his);
+            colleague.Merge(received);
+            Check(colleague.LiveCount == 3 && colleague.GroupPath(colleague.FindEntry(db.Id).GroupId) == "Работа / Серверы" &&
+                  colleague.EffectiveSettings.AutoLockMinutes == 15, "entries and groups arrive, the recipient's settings stay");
+
+            // Повторная передача после смены пароля обновляет запись, а не задваивает её.
+            data.UpdateEntry(db.Id, servers.Id, "postgres", "newer-3", "База");
+            data.FindEntry(db.Id).Changed = "2099-01-01T00:00:00Z";
+            colleague.Merge(data.ExtractEntries(new[] { db.Id }, false));
+            Check(colleague.FindEntry(db.Id).Password == "newer-3" && colleague.LiveCount == 3, "a second transfer updates the entry");
+            File.Delete(path);
         }
 
         private static void NestedGroupsDepthLimit()

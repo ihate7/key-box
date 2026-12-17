@@ -93,6 +93,12 @@ namespace KeyBox.UI
             get { return txtName.Text.Trim(); }
         }
 
+        /// <summary>
+        /// Группа с тем же названием в выбранном месте, с которой пользователь решил объединить
+        /// изменяемую; null — обычное переименование или перенос.
+        /// </summary>
+        public Group MergeTarget { get; private set; }
+
         /// <summary>Выбранная родительская группа; null — верхний уровень.</summary>
         public string ParentId
         {
@@ -145,6 +151,16 @@ namespace KeyBox.UI
                 return;
             }
 
+            // Такая группа уже есть в выбранном месте: существующую можно объединить с ней.
+            Group twin = group == null ? null : data.FindSiblingByName(txtName.Text, ParentId, id);
+            if (twin != null)
+            {
+                if (!ConfirmMerge(this, group, twin)) return;
+                MergeTarget = twin;
+                DialogResult = DialogResult.OK;
+                return;
+            }
+
             problem = data.ValidateGroupName(txtName.Text, ParentId, id);
             if (problem != null)
             {
@@ -154,6 +170,18 @@ namespace KeyBox.UI
                 return;
             }
             DialogResult = DialogResult.OK;
+        }
+
+        /// <summary>Спрашивает, объединить ли группу с одноимённой, которая уже есть в выбранном месте.</summary>
+        public static bool ConfirmMerge(IWin32Window owner, Group group, Group twin)
+        {
+            return MsgBox.Confirm(owner, L.T("Объединение групп", "Merge groups"),
+                L.F("Здесь уже есть группа «{0}».\n\nОбъединить с ней? Всё, что лежит в группе «{1}», — записи и подгруппы — переедет в «{0}», " +
+                    "а сама группа «{1}» исчезнет. Подгруппы с одинаковыми названиями тоже объединятся.",
+                    "There already is a group “{0}” here.\n\nMerge with it? Everything in the group “{1}” — entries and subgroups — moves to “{0}”, " +
+                    "and the group “{1}” itself disappears. Subgroups with the same names are merged as well.",
+                    Ui.Shorten(twin.Name, 60), Ui.Shorten(group.Name, 60)),
+                L.T("Объединить", "Merge"), L.T("Отмена", "Cancel"));
         }
     }
 }
