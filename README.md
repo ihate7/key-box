@@ -56,6 +56,10 @@ Windows 11 или Windows Server.
 | --- | --- | --- |
 | ![Настройки](docs/settings.png) | ![Защита хранилища](docs/protection.png) | ![Корзина](docs/trash.png) |
 
+| Передача записей | Объединение групп |
+| --- | --- |
+| ![Передача записей](docs/send.png) | ![Объединение групп](docs/merge.png) |
+
 ## Быстрый старт
 
 1. Скачайте готовый `KeyBox.exe` со страницы [выпусков](https://github.com/ihate7/key-box/releases/latest)

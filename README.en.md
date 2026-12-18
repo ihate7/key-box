@@ -55,6 +55,10 @@ be changed in the settings.
 | --- | --- | --- |
 | ![Entry](docs/en/entry.png) | ![Settings](docs/en/settings.png) | ![Vault protection](docs/en/protection.png) |
 
+| Sending entries |
+| --- |
+| ![Sending entries](docs/en/send.png) |
+
 ## Quick start
 
 1. Download the ready-made `KeyBox.exe` from the [releases](https://github.com/ihate7/key-box/releases/latest)
